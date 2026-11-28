@@ -1,0 +1,49 @@
+{
+  "clean_ok": true,
+  "probes": {
+    "bilibili": {
+      "ok": true,
+      "title": "【官方 MV】Never Gonna Give You Up",
+      "uploader": "索尼音乐中国",
+      "duration": 212.393,
+      "heights": [
+        360,
+        480,
+        720,
+        1080
+      ],
+      "premerged_heights": [],
+      "n_formats": 15,
+      "subs": []
+    },
+    "youtube": {
+      "ok": true,
+      "title": "Rick Astley - Never Gonna Give",
+      "uploader": "Rick Astley",
+      "duration": 213,
+      "heights": [
+        27,
+        45,
+        90,
+        144,
+        180,
+        240,
+        360,
+        480,
+        720,
+        1080,
+        1440,
+        2160
+      ],
+      "premerged_heights": [],
+      "n_formats": 48,
+      "subs": [
+        "de-DE",
+        "en",
+        "es-419",
+        "ja",
+        "pt-BR"
+      ]
+    }
+  }
+}

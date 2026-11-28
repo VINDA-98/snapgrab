@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 「N1」字标:几何粗体,白色主体 + 绿点收尾,居中于 108dp 自适应图标画布(全部落在 33dp 安全圆内) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- N 左竖笔 -->
+    <path
+        android:fillColor="@color/ic_launcher_n"
+        android:pathData="M27,36 L34,36 L34,72 L27,72 Z" />
+    <!-- N 斜笔 -->
+    <path
+        android:fillColor="@color/ic_launcher_n"
+        android:pathData="M31,36 L39,36 L56,66 L56,72 L48,72 Z" />
+    <!-- N 右竖笔 -->
+    <path
+        android:fillColor="@color/ic_launcher_n"
+        android:pathData="M52,36 L59,36 L59,72 L52,72 Z" />
+    <!-- 1 竖笔 -->
+    <path
+        android:fillColor="@color/ic_launcher_n"
+        android:pathData="M65,36 L72,36 L72,72 L65,72 Z" />
+    <!-- 1 旗标 -->
+    <path
+        android:fillColor="@color/ic_launcher_n"
+        android:pathData="M59,36 L72,36 L59,46 Z" />
+    <!-- 收尾绿点 -->
+    <path
+        android:fillColor="@color/ic_launcher_dot"
+        android:pathData="M77,69 m-4,0 a4,4 0 1,1 8,0 a4,4 0 1,1 -8,0" />
+</vector>

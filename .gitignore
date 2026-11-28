@@ -1,0 +1,26 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+android-sdk/
+captures/
+.kotlin/
+design/mockups/.DS_Store
+
+# APK 产物通过 GitHub Releases 发布，不入库
+*.apk
+
+# Python 运行时产物
+__pycache__/
+*.pyc
+
+# 探测脚本的临时缓存快照
+tools/ks_state.json
+
+# FFmpeg 等二进制库不入库，构建说明见 README
+app/src/main/jniLibs/
+
+# 本机测试图片输出目录
+相册/

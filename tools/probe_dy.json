@@ -1,0 +1,13 @@
+{
+  "clean_ok": true,
+  "probes": {
+    "douyin": {
+      "ok": false,
+      "error": "DownloadError: ERROR: Unsupported URL: https://www.douyin.com/?schema_type=20&object_id=0_3638929914889127993_3638929914889127993_0&utm_campaign=client_scan_sha"
+    },
+    "douyin2": {
+      "ok": false,
+      "error": "DownloadError: ERROR: [Douyin] 6867535672463478024: Fresh cookies (not necessarily logged in) are needed"
+    }
+  }
+}
