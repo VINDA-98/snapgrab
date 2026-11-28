@@ -13,8 +13,8 @@ android {
         applicationId = "com.vinda98.ytdlp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 8
-        versionName = "0.2.6"
+        versionCode = 9
+        versionName = "0.3.0"
 
         // Chaquopy 要求显式 ABI；arm64-v8a 覆盖现代真机，x86_64 覆盖模拟器
         ndk {

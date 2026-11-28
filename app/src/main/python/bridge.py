@@ -34,7 +34,7 @@ _cancel_flags = set()
 _ffmpeg = {"bin": "", "ld_path": ""}
 
 _URL_FULL = re.compile(r"https?://[^\s，。,、】\]」』\"'）)+]+", re.I)
-_URL_BARE = re.compile(r"(?:v\.kuaishou\.com|xhslink\.com)/[\w-]+", re.I)
+_URL_BARE = re.compile(r"(?:v\.kuaishou\.com|xhslink\.com|xhslink\.cn)/[\w-]+", re.I)
 
 # 平台口径:v1 只承诺实测过的站点;抖音走 App 内 WebView 通道(见 DouyinCapture),
 # 这里只拦截确定无解的快手
@@ -237,16 +237,17 @@ def _dy_height_label(h):
 # ---------- 抖音图集通道 ----------
 
 def _dy_clean_image_url(u):
-    """图集图片 URL 清洗:去掉 query。水印参数(download_logo)与裁剪模板都挂在参数上。"""
+    """图集图片 URL 清洗:补协议。保留 query——douyinpic CDN 靠 query 签名,
+    去掉会 403(2026-11 实测);水印由取 url_list[-1] 避开 download_url 控制。"""
     if not u:
         return ""
     if u.startswith("//"):
         u = "https:" + u
-    return u.split("?")[0]
+    return u
 
 
 def _dy_pick_images(images):
-    """aweme.images[] → 无水印图片列表。url_list[-1] 是未套模板的原图。"""
+    """aweme.images[] → 无水印图片列表。url_list[-1] 是未套水印模板的原图。"""
     out = []
     for img in images or []:
         lst = [u if u.startswith("http") else "https:" + u
@@ -306,7 +307,7 @@ def douyin_share_note_json(vid, proxy=""):
     loader = data.get("loaderData") or {}
     note = (loader.get("note_data_") or {}).get("noteInfo", {}).get("note")
     if not note:
-        raise ValueError("这个链接里没有图文作品,可能是视频或已删除")
+        raise ValueError("抖音分享页暂时拿不到图集数据,请稍后再试")
     images = _dy_pick_images(note.get("images"))
     if not images:
         raise ValueError("这个链接里没有图片,可能是视频作品")
@@ -326,8 +327,8 @@ def douyin_share_note_json(vid, proxy=""):
 
 # ---------- 小红书图集通道 ----------
 
-_XHS_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-           "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+_XHS_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 
 
 def _xhs_image_token(u):
@@ -343,8 +344,18 @@ def xhs_note_images_json(url, proxy=""):
     图集返回 type="images" 的 JSON;
     视频笔记返回 type="video"(Kotlin 转回 yt-dlp 通道);
     失败抛 ValueError。
+
+    口径(2026-11 实测):短链跟随若落在 /login?redirectPath=…,
+    原始笔记地址(含 xsec_token)就在 redirectPath 里;笔记页必须用
+    移动 UA 请求,数据在 __INITIAL_STATE__ → noteData.data.noteData。
     """
     final = _follow_redirects(url)
+    # 登录墙重定向:从 redirectPath 还原带 xsec_token 的原始地址
+    if "/login?" in final:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(final).query)
+        inner = (qs.get("redirectPath") or [None])[0]
+        if inner:
+            final = inner
     m = (re.search(r"/explore/(\w+)", final)
          or re.search(r"/discovery/item/(\w+)", final)
          or re.search(r"/source/(\w+)", final))
@@ -355,6 +366,13 @@ def xhs_note_images_json(url, proxy=""):
     page = final
     if "xsec_token" not in page:
         page = f"https://www.xiaohongshu.com/explore/{note_id}"
+    elif "/explore/" not in page:
+        # discovery/source 等路径统一换成 explore 匿名口径
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(final).query)
+        token = (q.get("xsec_token") or [""])[0]
+        page = f"https://www.xiaohongshu.com/explore/{note_id}"
+        if token:
+            page += f"?xsec_token={urllib.parse.quote(token)}&xsec_source=app_share"
     headers = {
         "User-Agent": _XHS_UA,
         "Referer": "https://www.xiaohongshu.com/",
@@ -375,10 +393,14 @@ def xhs_note_images_json(url, proxy=""):
         data = json.loads(raw)
     except Exception:
         raise ValueError("小红书页面数据解析失败,请稍后再试")
-    note_root = data.get("note") or {}
-    detail_map = note_root.get("noteDetailMap") or {}
-    entry = detail_map.get(note_id) or next(iter(detail_map.values()), None)
-    note = (entry or {}).get("note") or {}
+    # 移动版结构:noteData.data.noteData;桌面版兜底:note.noteDetailMap
+    note = ((data.get("noteData") or {}).get("data") or {}).get("noteData") or {}
+    if not note:
+        detail_map = ((data.get("note") or {}).get("noteDetailMap")) or {}
+        entry = detail_map.get(note_id) or next(iter(detail_map.values()), None)
+        note = (entry or {}).get("note") or {}
+    if not note:
+        raise ValueError("小红书页面数据解析失败,请稍后再试")
     if (note.get("type") or "") == "video":
         return json.dumps({"type": "video", "url": page}, ensure_ascii=False)
 
@@ -391,11 +413,12 @@ def xhs_note_images_json(url, proxy=""):
             "url": f"https://sns-img-bd.xhscdn.com/{token}",
             "width": img.get("width") or 0,
             "height": img.get("height") or 0,
-            "live": bool(img.get("stream")),
+            "live": bool(img.get("livePhoto")) or bool(img.get("stream")),
         })
     if not images:
         raise ValueError("这条笔记里没有图片,可能是视频作品或需要登录")
-    author = (note.get("user") or {}).get("nickname") or ""
+    user = note.get("user") or {}
+    author = user.get("nickName") or user.get("nickname") or ""
     title = (note.get("title") or note.get("desc") or "小红书图集").strip() or "小红书图集"
     return json.dumps({
         "type": "images",

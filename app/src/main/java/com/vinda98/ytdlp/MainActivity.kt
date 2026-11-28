@@ -117,7 +117,7 @@ private fun <T> StateFlow<T>.collectAsWindowState(): androidx.compose.runtime.St
 
 /** 剪贴板里的候选链接(与 bridge.py 的清洗口径一致,仅用于识别,最终仍由 Python 清洗)。 */
 private val CLIP_URL: Pattern = Pattern.compile(
-    "(?:https?://)?(?:v\\.douyin\\.com|xhslink\\.com|v\\.kuaishou\\.com)/[\\w-]+|(?:https?://)[^\\s，。,、】\\]」』\"'）)+]+",
+    "(?:https?://)?(?:v\\.douyin\\.com|xhslink\\.com|xhslink\\.cn|v\\.kuaishou\\.com)/[\\w-]+|(?:https?://)[^\\s，。,、】\\]」』\"'）)+]+",
     Pattern.CASE_INSENSITIVE,
 )
 
@@ -158,7 +158,7 @@ fun AppRoot(store: AppStore) {
 
     fun doParse(rawUrl: String) {
         if (parsing) return
-        if (rawUrl.contains("xiaohongshu.com") || rawUrl.contains("xhslink.com")) {
+        if (rawUrl.contains("xiaohongshu.com") || rawUrl.contains("xhslink.com") || rawUrl.contains("xhslink.cn")) {
             // 小红书:图集走专用通道,视频交回 yt-dlp
             scope.launch {
                 parsing = true

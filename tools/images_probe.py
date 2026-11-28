@@ -20,17 +20,20 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+# 小红书笔记页必须移动 UA,桌面版 __INITIAL_STATE__ 不含笔记数据
+_XHS_UA = ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
 _CTX = ssl.create_default_context()
 _CTX.check_hostname = False
 _CTX.verify_mode = ssl.CERT_NONE
 
 
-def http_get(url, referer="", proxy="", timeout=15):
+def http_get(url, referer="", proxy="", timeout=15, ua=None):
     handlers = []
     if proxy:
         handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
     opener = urllib.request.build_opener(*handlers)
-    headers = {"User-Agent": _UA, "Accept": "text/html,application/json,*/*"}
+    headers = {"User-Agent": ua or _UA, "Accept": "text/html,application/json,*/*"}
     if referer:
         headers["Referer"] = referer
     return opener.open(urllib.request.Request(url, headers=headers), timeout=timeout)
@@ -140,30 +143,44 @@ def probe_douyin(url, proxy=""):
 
 def probe_xhs(url, proxy=""):
     final = follow_redirects(url)
+    # 登录墙重定向:从 redirectPath 还原带 xsec_token 的原始地址
+    if "/login?" in final:
+        qs = urllib.parse.parse_qs(urllib.parse.urlparse(final).query)
+        inner = (qs.get("redirectPath") or [None])[0]
+        if inner:
+            final = inner
     note_id = (re.search(r"/explore/(\w+)", final)
                or re.search(r"/discovery/item/(\w+)", final)
-               or re.search(r"/(\w{24})", final))
+               or re.search(r"/source/(\w+)", final))
     if not note_id:
         return {"ok": False, "error": f"最终地址里没有笔记 id: {final}"}
     note_id = note_id.group(1)
-    xsec = ""
-    if "xsec_token=" in final:
-        xsec = urllib.parse.parse_qs(urllib.parse.urlparse(final).query).get("xsec_token", [""])[0]
 
-    page = (f"https://www.xiaohongshu.com/explore/{note_id}"
-            + (f"?xsec_token={urllib.parse.quote(xsec)}" if xsec else ""))
+    page = final
+    if "xsec_token" not in page:
+        page = f"https://www.xiaohongshu.com/explore/{note_id}"
+    elif "/explore/" not in page:
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(final).query)
+        xsec = (q.get("xsec_token") or [""])[0]
+        page = f"https://www.xiaohongshu.com/explore/{note_id}"
+        if xsec:
+            page += f"?xsec_token={urllib.parse.quote(xsec)}&xsec_source=app_share"
     try:
-        body = http_get(page, referer="https://www.xiaohongshu.com/", proxy=proxy).read().decode("utf-8", "ignore")
+        # 笔记页必须移动 UA(桌面版 __INITIAL_STATE__ 不含笔记数据)
+        body = http_get(page, referer="https://www.xiaohongshu.com/", proxy=proxy, ua=_XHS_UA).read().decode("utf-8", "ignore")
         m = re.search(r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})</script>", body, re.S)
         if not m:
             return {"ok": False, "error": "页面没有 __INITIAL_STATE__(可能登录墙)", "page": page,
                     "html_head": body[:300]}
         raw = re.sub(r"\bundefined\b", "null", m.group(1))
         data = json.loads(raw)
-        note_root = data.get("note") or {}
-        detail_map = note_root.get("noteDetailMap") or {}
-        entry = detail_map.get(note_id) or next(iter(detail_map.values()), None)
-        note = (entry or {}).get("note") or {}
+        note = ((data.get("noteData") or {}).get("data") or {}).get("noteData") or {}
+        if not note:
+            detail_map = ((data.get("note") or {}).get("noteDetailMap")) or {}
+            entry = detail_map.get(note_id) or next(iter(detail_map.values()), None)
+            note = (entry or {}).get("note") or {}
+        if not note:
+            return {"ok": False, "error": "页面结构里没有笔记数据", "page": page}
         ntype = note.get("type") or ""
         if ntype == "video":
             return {"ok": True, "type": "video", "id": note_id, "page": page,
@@ -184,10 +201,11 @@ def probe_xhs(url, proxy=""):
         with urllib.request.urlopen(head, timeout=20) as r:
             img_bytes = r.read(120_000)
             size = r.headers.get("Content-Length") or len(img_bytes)
+        user = note.get("user") or {}
         return {"ok": True, "type": "images", "id": note_id, "page": page,
-                "xsec": bool(xsec), "note_type": ntype,
+                "note_type": ntype,
                 "title": (note.get("title") or note.get("desc") or "")[:60],
-                "uploader": ((note.get("user") or {}).get("nickname") or ""),
+                "uploader": user.get("nickName") or user.get("nickname") or "",
                 "n_images": len(tokens),
                 "images_head": tokens[:3],
                 "first_download_ok": bool(img_bytes[:2] in (b"\xff\xd8", b"\x89P", b"RI")),
@@ -199,7 +217,7 @@ def probe_xhs(url, proxy=""):
 def detect(text):
     if "douyin.com" in text or "iesdouyin.com" in text:
         return "douyin"
-    if "xiaohongshu.com" in text or "xhslink.com" in text:
+    if "xiaohongshu.com" in text or "xhslink.com" in text or "xhslink.cn" in text:
         return "xhs"
     return ""
 
@@ -208,7 +226,7 @@ def extract_url(text):
     m = re.search(r"https?://[^\s，。,、】\]」』\"'）)]+", text, re.I)
     if m:
         return m.group(0)
-    m = re.search(r"(?:v\.douyin\.com|xhslink\.com)/[\w-]+/?", text, re.I)
+    m = re.search(r"(?:v\.douyin\.com|xhslink\.com|xhslink\.cn)/[\w-]+/?", text, re.I)
     return ("https://" + m.group(0)) if m else ""
 
 

@@ -179,10 +179,9 @@ object Douyin {
         for (i in 0 until iarr.length()) {
             val im = iarr.optJSONObject(i) ?: continue
             val urls = im.optJSONArray("url_list") ?: JSONArray()
-            // url_list[-1] 是未套水印模板的原图
+            // url_list[-1] 是未套水印模板的原图;保留 query(douyinpic 靠 query 签名)
             var url = urls.optString(urls.length() - 1, "")
             if (url.startsWith("//")) url = "https:$url"
-            url = url.substringBefore("?")   // 去水印参数
             if (url.isBlank()) continue
             images += ParseImage(
                 url = url,
