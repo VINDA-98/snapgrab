@@ -98,6 +98,12 @@ object Douyin {
     fun parseDetail(text: String, pageUrl: String, videoId: String = ""): ParsedInfo? = runCatching {
         val root = JSONObject(text)
         val detail = findAweme(root, videoId) ?: return@runCatching null
+
+        // 图集作品:images 非空即图文,产出图集结果
+        detail.optJSONArray("images")?.let { iarr ->
+            if (iarr.length() > 0) return@runCatching parseNoteDetail(detail, pageUrl)
+        }
+
         val video = detail.optJSONObject("video") ?: return@runCatching null
 
         data class Q(val height: Int, val label: String, val size: Long, val h265: Boolean, val url: String)
@@ -165,6 +171,40 @@ object Douyin {
             directUrls = direct,
         )
     }.getOrNull()
+
+    /** 图集作品 → ParsedInfo(images);与 bridge.py 同一套清洗口径。 */
+    private fun parseNoteDetail(detail: JSONObject, pageUrl: String): ParsedInfo {
+        val iarr = detail.optJSONArray("images") ?: JSONArray()
+        val images = mutableListOf<ParseImage>()
+        for (i in 0 until iarr.length()) {
+            val im = iarr.optJSONObject(i) ?: continue
+            val urls = im.optJSONArray("url_list") ?: JSONArray()
+            // url_list[-1] 是未套水印模板的原图
+            var url = urls.optString(urls.length() - 1, "")
+            if (url.startsWith("//")) url = "https:$url"
+            url = url.substringBefore("?")   // 去水印参数
+            if (url.isBlank()) continue
+            images += ParseImage(
+                url = url,
+                width = im.optInt("width", 0),
+                height = im.optInt("height", 0),
+                live = im.has("video"),
+            )
+        }
+        val cover = images.firstOrNull()?.url ?: ""
+        return ParsedInfo(
+            url = pageUrl,
+            title = detail.optString("desc", "抖音图集").ifBlank { "抖音图集" },
+            uploader = detail.optJSONObject("author")?.optString("nickname", "").orEmpty(),
+            duration = 0,
+            thumbnail = cover,
+            site = "抖音",
+            qualities = emptyList(),
+            subLangs = emptyList(),
+            type = "images",
+            images = images,
+        )
+    }
 
     /**
      * 在响应 JSON 里定位作品对象:抖音各接口的包裹层不一

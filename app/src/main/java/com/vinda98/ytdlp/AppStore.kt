@@ -38,6 +38,7 @@ data class TaskItem(
     val filePath: String = "",
     val sizeBytes: Long = 0,
     val directUrl: String = "",   // 抖音直链通道;非空则不走 yt-dlp 解析
+    val imageCount: Int = 0,      // 图集任务:>0 表示图片保存任务,progress 为完成张数比例
 )
 
 data class RecentItem(
@@ -181,6 +182,19 @@ class AppStore(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 抖音图集匿名通道(免 cookie 兜底),失败抛 ParseError。 */
+    suspend fun douyinShareNoteParse(videoId: String): ParsedInfo = withContext(Dispatchers.IO) {
+        YtdlpEngine.douyinShareNote(videoId, proxy())
+    }
+
+    /**
+     * 小红书笔记解析。图集返回 type="images";
+     * 视频笔记返回 type="video",由调用方转回 [parse] 走 yt-dlp。
+     */
+    suspend fun xhsNoteParse(url: String): ParsedInfo = withContext(Dispatchers.IO) {
+        YtdlpEngine.xhsNoteImages(url, proxy())
+    }
+
     fun enqueue(
         info: ParsedInfo, qualityId: String, qualityLabel: String,
         audioOnly: Boolean, subLang: String,
@@ -259,15 +273,88 @@ class AppStore(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 暂停:保留 .part 文件,继续时同一任务重新入队(yt-dlp 会续传)。 */
+    /** 图集保存任务:批量下图片进系统相册,不走 yt-dlp。 */
+    fun enqueueImages(info: ParsedInfo) {
+        val urls = info.images.map { it.url }
+        if (urls.isEmpty()) return
+        val id = "t${System.currentTimeMillis()}_${(0..999).random()}"
+        val task = TaskItem(
+            id = id, url = info.url, title = info.title, site = info.site,
+            thumb = info.thumbnail, qualityId = "images", qualityLabel = "图片 ${urls.size} 张",
+            audioOnly = false, status = TaskStatus.Queued, imageCount = urls.size,
+        )
+        _tasks.value = listOf(task) + _tasks.value
+        startImagesTask(task, urls)
+    }
+
+    private val imageCancelFlags = mutableMapOf<String, java.util.concurrent.atomic.AtomicBoolean>()
+
+    private fun startImagesTask(task: TaskItem, urls: List<String>) {
+        pollJobs[task.id]?.cancel()
+        val cancelFlag = java.util.concurrent.atomic.AtomicBoolean(false)
+        imageCancelFlags[task.id] = cancelFlag
+        pollJobs[task.id] = pollScope.launch {
+            while (_active.value >= _settings.value.concurrent) delay(400)
+            _active.value += 1
+            try {
+                patch(task.id) { it.copy(status = TaskStatus.Downloading) }
+                val context = getApplication<Application>()
+                val result = ImageSaver.saveAlbum(
+                    context, urls, task.title, cancelFlag,
+                ) { p ->
+                    patch(task.id) {
+                        it.copy(
+                            status = TaskStatus.Downloading,
+                            progress = if (p.total > 0) p.done.toFloat() / p.total else 0f,
+                            speed = "${p.done}/${p.total} 张",
+                        )
+                    }
+                }
+                imageCancelFlags.remove(task.id)
+                if (cancelledTasks.remove(task.id)) {
+                    patch(task.id) { it.copy(status = TaskStatus.Cancelled, speed = "") }
+                } else if (result.savedCount == 0) {
+                    patch(task.id) {
+                        it.copy(status = TaskStatus.Error, error = "一张都没保存成功,检查网络后再试", speed = "")
+                    }
+                } else {
+                    val note = if (result.failedUrls.isEmpty()) "" else "${result.failedUrls.size} 张失败"
+                    patch(task.id) {
+                        it.copy(
+                            status = TaskStatus.Done, progress = 1f, speed = "",
+                            error = note, sizeBytes = 0,
+                        )
+                    }
+                }
+                persistCompleted()
+            } catch (t: Throwable) {
+                patch(task.id) { it.copy(status = TaskStatus.Error, error = humanize("${t.message ?: t}")) }
+            } finally {
+                _active.value -= 1
+            }
+        }
+    }
+
+    /** 图集任务标记取消;正在下载的张完成后停止。 */
+    private val cancelledTasks = mutableSetOf<String>()
+
+    /** 暂停:保留 .part 文件,继续时同一任务重新入队(yt-dlp 会续传)。图集任务不可续传,暂停即取消。 */
     fun pause(taskId: String) {
+        val task = _tasks.value.find { it.id == taskId }
+        if ((task?.imageCount ?: 0) > 0) {
+            cancelledTasks.add(taskId)
+            imageCancelFlags[taskId]?.set(true)
+            patch(taskId) { it.copy(status = TaskStatus.Cancelled) }
+            return
+        }
         pollScope.launch { YtdlpEngine.cancel(taskId) }
         patch(taskId) { it.copy(status = TaskStatus.Paused) }
     }
 
-    /** 继续被暂停的任务,同一清晰度续传。 */
+    /** 继续被暂停的任务,同一清晰度续传。图集任务不可续传,忽略。 */
     fun resume(taskId: String) {
         val task = _tasks.value.find { it.id == taskId } ?: return
+        if (task.imageCount > 0) return
         val info = ParsedInfo(
             url = task.url, title = task.title, uploader = "", duration = 0,
             thumbnail = task.thumb, site = task.site, qualities = emptyList(), subLangs = emptyList(),
@@ -300,7 +387,12 @@ class AppStore(app: Application) : AndroidViewModel(app) {
     fun removeTask(taskId: String) {
         val task = _tasks.value.find { it.id == taskId }
         if (task?.status in listOf(TaskStatus.Downloading, TaskStatus.Connecting, TaskStatus.Merging)) {
-            pollScope.launch { YtdlpEngine.cancel(taskId) }
+            if ((task?.imageCount ?: 0) > 0) {
+                cancelledTasks.add(taskId)
+                imageCancelFlags[taskId]?.set(true)
+            } else {
+                pollScope.launch { YtdlpEngine.cancel(taskId) }
+            }
         }
         task?.filePath?.takeIf { it.isNotBlank() }?.let { File(it).takeIf { f -> f.exists() }?.delete() }
         _tasks.value = _tasks.value.filterNot { it.id == taskId }

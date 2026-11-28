@@ -16,6 +16,7 @@ import re
 import string
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -110,6 +111,7 @@ def _dy_enc(pairs):
 def douyin_api_detail_json(url, cookie_str, proxy=""):
     """纯接口解析抖音,返回与 extract_info_json 相同结构的 JSON。
 
+    图集作品返回 type="images" 的 JSON(见 _dy_images_payload);
     失败抛 ValueError(中文文案);身份未铸造时抛 __need_bootstrap__,
     由 Kotlin 转入面板引导。
     """
@@ -171,6 +173,11 @@ def douyin_api_detail_json(url, cookie_str, proxy=""):
         filt = j.get("filter_detail") or {}
         raise ValueError(filt.get("detail_msg") or "这条抖音作品无法查看,可能已删除或无权访问")
 
+    # 图集作品:images 非空即图文,直接走图集结构
+    images_payload = _dy_images_payload(d, vid)
+    if images_payload:
+        return images_payload
+
     video = d.get("video") or {}
     direct = {}
     qualities = []
@@ -225,6 +232,212 @@ def _dy_height_label(h):
         if h >= limit:
             return label
     return f"{h}p"
+
+
+# ---------- 抖音图集通道 ----------
+
+def _dy_clean_image_url(u):
+    """图集图片 URL 清洗:去掉 query。水印参数(download_logo)与裁剪模板都挂在参数上。"""
+    if not u:
+        return ""
+    if u.startswith("//"):
+        u = "https:" + u
+    return u.split("?")[0]
+
+
+def _dy_pick_images(images):
+    """aweme.images[] → 无水印图片列表。url_list[-1] 是未套模板的原图。"""
+    out = []
+    for img in images or []:
+        lst = [u if u.startswith("http") else "https:" + u
+               for u in (img.get("url_list") or []) if u]
+        if not lst:
+            continue
+        out.append({
+            "url": _dy_clean_image_url(lst[-1]),
+            "width": img.get("width") or 0,
+            "height": img.get("height") or 0,
+            "live": bool(img.get("video")),  # 实况图片:首版只存静态帧
+        })
+    return out
+
+
+def _dy_images_payload(d, vid):
+    """aweme_detail → 图集 JSON 文本;非图集返回 None。"""
+    images = _dy_pick_images(d.get("images"))
+    if not images:
+        return None
+    return json.dumps({
+        "type": "images",
+        "url": f"https://www.douyin.com/note/{vid}",
+        "title": (d.get("desc") or "抖音图集").strip() or "抖音图集",
+        "uploader": ((d.get("author") or {}).get("nickname")) or "",
+        "duration": 0,
+        "thumbnail": images[0]["url"],
+        "site": "抖音",
+        "images": images,
+        "qualities": [],
+        "subLangs": [],
+    }, ensure_ascii=False)
+
+
+def douyin_share_note_json(vid, proxy=""):
+    """匿名分享页解析图集(免 cookie 兜底通道)。
+
+    请求 iesdouyin 分享页,抽 _ROUTER_DATA;失败抛 ValueError。
+    """
+    page = f"https://www.iesdouyin.com/share/note/{vid}/"
+    headers = {
+        "User-Agent": ("Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 "
+                       "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"),
+        "Referer": "https://www.douyin.com/",
+        "Accept": "text/html,application/xhtml+xml,*/*",
+    }
+    if proxy:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        resp = opener.open(urllib.request.Request(page, headers=headers), timeout=20)
+    else:
+        resp = urllib.request.urlopen(urllib.request.Request(page, headers=headers), timeout=20)
+    body = resp.read().decode("utf-8", "ignore")
+    m = re.search(r"window\._ROUTER_DATA\s*=\s*(\{.*?\})\s*</script>", body, re.S)
+    if not m:
+        raise ValueError("抖音分享页没有返回图集数据,请稍后再试")
+    data = json.loads(m.group(1))
+    loader = data.get("loaderData") or {}
+    note = (loader.get("note_data_") or {}).get("noteInfo", {}).get("note")
+    if not note:
+        raise ValueError("这个链接里没有图文作品,可能是视频或已删除")
+    images = _dy_pick_images(note.get("images"))
+    if not images:
+        raise ValueError("这个链接里没有图片,可能是视频作品")
+    return json.dumps({
+        "type": "images",
+        "url": page,
+        "title": (note.get("desc") or "抖音图集").strip() or "抖音图集",
+        "uploader": ((note.get("author") or {}).get("nickname")) or "",
+        "duration": 0,
+        "thumbnail": images[0]["url"],
+        "site": "抖音",
+        "images": images,
+        "qualities": [],
+        "subLangs": [],
+    }, ensure_ascii=False)
+
+
+# ---------- 小红书图集通道 ----------
+
+_XHS_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+           "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+
+def _xhs_image_token(u):
+    """urlDefault → 图片 token:CDN path 尾段,去 !样式 后缀(水印由样式后缀控制)。"""
+    if not u:
+        return ""
+    return "/".join(u.split("/")[5:]).split("!")[0]
+
+
+def xhs_note_images_json(url, proxy=""):
+    """小红书笔记解析。
+
+    图集返回 type="images" 的 JSON;
+    视频笔记返回 type="video"(Kotlin 转回 yt-dlp 通道);
+    失败抛 ValueError。
+    """
+    final = _follow_redirects(url)
+    m = (re.search(r"/explore/(\w+)", final)
+         or re.search(r"/discovery/item/(\w+)", final)
+         or re.search(r"/source/(\w+)", final))
+    if not m:
+        raise ValueError("没有找到小红书笔记,确认分享的是作品链接")
+    note_id = m.group(1)
+
+    page = final
+    if "xsec_token" not in page:
+        page = f"https://www.xiaohongshu.com/explore/{note_id}"
+    headers = {
+        "User-Agent": _XHS_UA,
+        "Referer": "https://www.xiaohongshu.com/",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+    }
+    if proxy:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        resp = opener.open(urllib.request.Request(page, headers=headers), timeout=20)
+    else:
+        resp = urllib.request.urlopen(urllib.request.Request(page, headers=headers), timeout=20)
+    body = resp.read().decode("utf-8", "ignore")
+    m = re.search(r"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})</script>", body, re.S)
+    if not m:
+        raise ValueError("小红书页面需要登录才能看,暂时解析不了这条笔记")
+    raw = re.sub(r"\bundefined\b", "null", m.group(1))
+    try:
+        data = json.loads(raw)
+    except Exception:
+        raise ValueError("小红书页面数据解析失败,请稍后再试")
+    note_root = data.get("note") or {}
+    detail_map = note_root.get("noteDetailMap") or {}
+    entry = detail_map.get(note_id) or next(iter(detail_map.values()), None)
+    note = (entry or {}).get("note") or {}
+    if (note.get("type") or "") == "video":
+        return json.dumps({"type": "video", "url": page}, ensure_ascii=False)
+
+    images = []
+    for img in note.get("imageList") or []:
+        token = img.get("fileId") or _xhs_image_token(img.get("urlDefault") or "")
+        if not token:
+            continue
+        images.append({
+            "url": f"https://sns-img-bd.xhscdn.com/{token}",
+            "width": img.get("width") or 0,
+            "height": img.get("height") or 0,
+            "live": bool(img.get("stream")),
+        })
+    if not images:
+        raise ValueError("这条笔记里没有图片,可能是视频作品或需要登录")
+    author = (note.get("user") or {}).get("nickname") or ""
+    title = (note.get("title") or note.get("desc") or "小红书图集").strip() or "小红书图集"
+    return json.dumps({
+        "type": "images",
+        "url": page,
+        "title": title[:80],
+        "uploader": author,
+        "duration": 0,
+        "thumbnail": images[0]["url"],
+        "site": "小红书",
+        "images": images,
+        "qualities": [],
+        "subLangs": [],
+    }, ensure_ascii=False)
+
+
+def _follow_redirects(url, max_hops=5):
+    """手动跟随短链重定向,返回最终地址(小红书 xsec_token 挂在最终地址)。"""
+    current = url
+    for _ in range(max_hops):
+        opener = urllib.request.build_opener(_NoRedirect)
+        req = urllib.request.Request(current, headers={"User-Agent": _XHS_UA})
+        try:
+            resp = opener.open(req, timeout=15)
+            resp.close()
+            return current  # 非 3xx,原样返回
+        except urllib.error.HTTPError as e:
+            loc = e.headers.get("Location") if hasattr(urllib.error, "HTTPError") else None
+            status = getattr(e, "code", 0)
+            e.close()
+            if status in (301, 302, 303, 307, 308) and loc:
+                current = urllib.parse.urljoin(current, loc)
+                continue
+            # 4xx/5xx:有些短链对 HEAD 式请求返回错误,直接回原地址
+            return current
+        except Exception:
+            return current
+    return current
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 SIGNATURE_PARAM_QS = "x-secsdk-web-signature"

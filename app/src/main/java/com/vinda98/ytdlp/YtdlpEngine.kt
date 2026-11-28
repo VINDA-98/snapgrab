@@ -49,6 +49,7 @@ object YtdlpEngine {
     /**
      * 抖音纯接口解析:身份 cookie 由 WebView 铸造后传入。
      * 身份缺失时抛 ParseError("__need_bootstrap__"),由调用方转入面板引导。
+     * 图集作品返回 type="images" 的 ParsedInfo。
      */
     fun douyinApiDetail(url: String, cookie: String, proxy: String): ParsedInfo {
         return try {
@@ -59,6 +60,35 @@ object YtdlpEngine {
             val msg = last.substringAfter("ValueError: ", last).trim()
             throw com.vinda98.ytdlp.ParseError(msg.ifBlank { "抖音解析失败" })
         }
+    }
+
+    /** 抖音图集匿名通道:免 cookie,走 iesdouyin 分享页。失败抛 ParseError。 */
+    fun douyinShareNote(videoId: String, proxy: String): ParsedInfo {
+        return try {
+            val json = bridge().callAttr("douyin_share_note_json", videoId, proxy).toString()
+            ParsedInfo.fromJson(JSONObject(json))
+        } catch (t: Throwable) {
+            throw com.vinda98.ytdlp.ParseError(pythonErrorMessage(t, "抖音图集解析失败"))
+        }
+    }
+
+    /**
+     * 小红书笔记解析。图集返回 type="images";
+     * 视频笔记返回 type="video"(调用方转回 yt-dlp 通道)。
+     */
+    fun xhsNoteImages(url: String, proxy: String): ParsedInfo {
+        return try {
+            val json = bridge().callAttr("xhs_note_images_json", url, proxy).toString()
+            ParsedInfo.fromJson(JSONObject(json))
+        } catch (t: Throwable) {
+            throw com.vinda98.ytdlp.ParseError(pythonErrorMessage(t, "小红书解析失败"))
+        }
+    }
+
+    private fun pythonErrorMessage(t: Throwable, fallback: String): String {
+        val last = t.message?.lines()?.lastOrNull { it.isNotBlank() } ?: ""
+        val msg = last.substringAfter("ValueError: ", last).trim()
+        return msg.ifBlank { fallback }
     }
 
     fun state(taskId: String): TaskSnapshot {
@@ -119,6 +149,14 @@ data class QualityOption(
     val sizeBytes: Long,
 )
 
+/** 图集里的一张图;live 表示实况图片(首版只存静态帧)。 */
+data class ParseImage(
+    val url: String,
+    val width: Int,
+    val height: Int,
+    val live: Boolean = false,
+)
+
 data class ParsedInfo(
     val url: String,
     val title: String,
@@ -130,6 +168,10 @@ data class ParsedInfo(
     val subLangs: List<String>,
     /** 直链映射:清晰度 id → 媒体直链(抖音 WebView 通道)。 */
     val directUrls: Map<String, String> = emptyMap(),
+    /** "video"(默认)或 "images"(图集作品)。 */
+    val type: String = "video",
+    /** 图集图片列表;type == "images" 时非空。 */
+    val images: List<ParseImage> = emptyList(),
 ) {
     companion object {
         fun fromJson(o: JSONObject): ParsedInfo {
@@ -151,6 +193,20 @@ data class ParsedInfo(
             dobj?.let { d ->
                 for (key in d.keys()) direct[key] = d.getString(key)
             }
+            val images = mutableListOf<ParseImage>()
+            val iarr = o.optJSONArray("images") ?: JSONArray()
+            for (i in 0 until iarr.length()) {
+                val im = iarr.getJSONObject(i)
+                val url = im.optString("url", "")
+                if (url.isNotBlank()) {
+                    images += ParseImage(
+                        url = url,
+                        width = im.optInt("width", 0),
+                        height = im.optInt("height", 0),
+                        live = im.optBoolean("live", false),
+                    )
+                }
+            }
             return ParsedInfo(
                 url = o.getString("url"),
                 title = o.getString("title"),
@@ -161,6 +217,8 @@ data class ParsedInfo(
                 qualities = qualities,
                 subLangs = subs,
                 directUrls = direct,
+                type = o.optString("type", "video").ifBlank { "video" },
+                images = images,
             )
         }
     }

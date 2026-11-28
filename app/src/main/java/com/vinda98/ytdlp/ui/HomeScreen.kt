@@ -245,6 +245,7 @@ fun FormatSheet(
         Column(Modifier.padding(horizontal = 16.dp)) {
             // 预览
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                RecentThumb(info.thumbnail, info.site)
                 RecentThumb(info.thumbnail, info.site) // 120x68 变体见下
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -264,6 +265,13 @@ fun FormatSheet(
             }
 
             Spacer(Modifier.height(14.dp))
+
+            if (info.type == "images") {
+                ImageAlbumPanel(info) { onDownload("images", "图片 ${info.images.size} 张", false, "") }
+                Spacer(Modifier.height(30.dp))
+                return@ModalBottomSheet
+            }
+
             SegmentedControl(listOf("视频", "纯音频", "字幕"), mode) { mode = it }
             Spacer(Modifier.height(4.dp))
 
@@ -339,9 +347,56 @@ fun FormatSheet(
     }
 }
 
+/* ==================== 图集面板(抖音/小红书图文作品) ==================== */
+
 @Composable
-fun Radio(selected: Boolean) {
+private fun ImageAlbumPanel(info: ParsedInfo, onSaveAll: () -> Unit) {
     val c = LocalAppColors.current
+    val hasLive = info.images.any { it.live }
+    Text(
+        buildString {
+            append("共 ${info.images.size} 张图片,无水印保存到系统相册")
+            if (hasLive) append(";实况图片会保存静态画面")
+        },
+        fontSize = 13.sp, color = c.labelSecondary,
+        modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+    )
+    Spacer(Modifier.height(12.dp))
+    // 前 9 张缩略图,3 列
+    val thumbs = info.images.take(9)
+    val rows = thumbs.chunked(3)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        rows.forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { img ->
+                    AsyncImage(
+                        model = img.url, contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .clip(AppShapes.thumb)
+                            .background(c.fill),
+                    )
+                }
+                repeat(3 - row.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    if (info.images.size > 9) {
+        Text(
+            "…等 ${info.images.size} 张",
+            fontSize = 12.sp, color = c.labelTertiary,
+            modifier = Modifier.padding(top = 8.dp, start = 4.dp),
+        )
+    }
+    SheetCta("保存全部 · ${info.images.size} 张") { onSaveAll() }
+}
+
+@Composable
+fun Radio(selected: Boolean) {    val c = LocalAppColors.current
     Box(
         Modifier
             .size(22.dp)

@@ -158,6 +158,42 @@ fun AppRoot(store: AppStore) {
 
     fun doParse(rawUrl: String) {
         if (parsing) return
+        if (rawUrl.contains("xiaohongshu.com") || rawUrl.contains("xhslink.com")) {
+            // 小红书:图集走专用通道,视频交回 yt-dlp
+            scope.launch {
+                parsing = true
+                parseError = null
+                try {
+                    val info = store.xhsNoteParse(rawUrl)
+                    if (info.type == "images") {
+                        sheetInfo = info
+                        lastHandledClip = rawUrl
+                        clipboardUrl = null
+                    } else {
+                        try {
+                            val vinfo = store.parse(rawUrl)
+                            sheetInfo = vinfo
+                            lastHandledClip = rawUrl
+                            clipboardUrl = null
+                        } catch (e: ParseError) {
+                            parseError = e.message
+                        }
+                    }
+                } catch (e: ParseError) {
+                    try {
+                        val vinfo = store.parse(rawUrl)
+                        sheetInfo = vinfo
+                        lastHandledClip = rawUrl
+                        clipboardUrl = null
+                    } catch (e2: ParseError) {
+                        parseError = e.message.takeIf { it != "小红书解析失败" } ?: e2.message
+                    }
+                } finally {
+                    parsing = false
+                }
+            }
+            return
+        }
         if (Douyin.isDouyinUrl(rawUrl)) {
             scope.launch {
                 parsing = true
@@ -178,13 +214,25 @@ fun AppRoot(store: AppStore) {
                         clipboardUrl = null
                         parsing = false
                         return@launch
-                    } catch (e: ParseError) {
-                        if (e.message != "__need_bootstrap__") {
-                            parseError = e.message
-                            parsing = false
-                            return@launch
+                } catch (e: ParseError) {
+                    if (e.message != "__need_bootstrap__") {
+                        // 接口通道失败:图集作品先试匿名分享页兜底
+                        try {
+                            val note = store.douyinShareNoteParse(id)
+                            if (note.type == "images") {
+                                sheetInfo = note
+                                lastHandledClip = rawUrl
+                                clipboardUrl = null
+                                parsing = false
+                                return@launch
+                            }
+                        } catch (_: ParseError) {
                         }
+                        parseError = e.message
+                        parsing = false
+                        return@launch
                     }
+                }
                 }
                 // 慢路径:面板引导(铸造身份 + 页面拦截兜底)
                 douyinRawUrl = rawUrl
@@ -305,7 +353,11 @@ fun AppRoot(store: AppStore) {
                 defaultQualityId = settings.defaultQualityId,
                 onDismiss = { sheetInfo = null },
                 onDownload = { qualityId, qualityLabel, audioOnly, subLang ->
-                    store.enqueue(info, qualityId, qualityLabel, audioOnly, subLang)
+                    if (info.type == "images") {
+                        store.enqueueImages(info)
+                    } else {
+                        store.enqueue(info, qualityId, qualityLabel, audioOnly, subLang)
+                    }
                     sheetInfo = null
                     tab = 1
                 },

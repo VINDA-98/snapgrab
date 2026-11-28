@@ -128,6 +128,7 @@ fun TasksScreen(tasks: List<TaskItem>, onPause: (String) -> Unit, onResume: (Str
                                     TaskStatus.Done -> buildString {
                                         append(if (t.audioOnly) "M4A" else t.qualityLabel)
                                         if (t.sizeBytes > 0) append(" · ${humanSize(t.sizeBytes)}")
+                                        if (t.error.isNotBlank()) append(" · ${t.error}")
                                     }
                                     TaskStatus.Error -> t.error.ifBlank { "下载失败" }
                                     else -> "已取消"
